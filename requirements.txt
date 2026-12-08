@@ -1,2 +1,3 @@
 beautifulsoup4
 rcssmin
+tinycss2>=1.2

@@ -1,4 +1,9 @@
+import re
+from urllib.parse import urljoin
+
 import rcssmin
+import tinycss2
+from tinycss2.serializer import serialize_string_value
 
 from gdo.base.Application import Application
 from gdo.base.DBLock import DBLock
@@ -7,6 +12,50 @@ from gdo.base.GDO_Module import GDO_Module
 from gdo.base.Util import Files, Strings
 from gdo.core.GDT_MD5 import GDT_MD5
 from gdo.ui.GDT_Page import GDT_Page
+
+
+def rebase_css_urls(css: str, source_url: str) -> str:
+    def relative_url(value):
+        if not value or value.startswith(('/', '#')) or re.match(r'^[a-zA-Z][a-zA-Z0-9+.-]*:', value):
+            return value
+        return urljoin(source_url, value)
+
+    def quoted(value):
+        return f'"{serialize_string_value(value)}"'
+
+    def rebase_string(token):
+        value = relative_url(token.value)
+        if value != token.value:
+            token.value = value
+            token.representation = quoted(value)
+
+    def visit(tokens):
+        import_url = False
+        for token in tokens:
+            kind = token.type
+            if kind in ('whitespace', 'comment'):
+                continue
+            if kind == 'url':
+                value = relative_url(token.value)
+                if value != token.value:
+                    token.value = value
+                    token.representation = f'url({quoted(value)})'
+            elif kind == 'string' and import_url:
+                rebase_string(token)
+            elif kind == 'function':
+                if token.lower_name == 'url':
+                    first = next((arg for arg in token.arguments if arg.type not in ('whitespace', 'comment')), None)
+                    if first is not None and first.type == 'string':
+                        rebase_string(first)
+                else:
+                    visit(token.arguments)
+            elif kind in ('{} block', '[] block', '() block'):
+                visit(token.content)
+            import_url = kind == 'at-keyword' and token.lower_value == 'import'
+
+    tokens = tinycss2.parse_component_value_list(css)
+    visit(tokens)
+    return tinycss2.serialize(tokens)
 
 
 class CSSMinifier:
@@ -43,6 +92,6 @@ class CSSMinifier:
         GDT_Page._css = external
 
     def minify(self, file_name: str):
-        file_name = Strings.substr_to(file_name, '?', file_name).lstrip('/')
-        path = Application.file_path(file_name)
-        return rcssmin.cssmin(Files.get_contents(path))
+        source_url = Strings.substr_to(file_name, '?', file_name)
+        path = Application.file_path(source_url.lstrip('/'))
+        return rcssmin.cssmin(rebase_css_urls(Files.get_contents(path), source_url))
